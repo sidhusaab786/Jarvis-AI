@@ -288,7 +288,7 @@ class _JarvisScreenState extends State<JarvisScreen>
   @override
   void initState() {
     super.initState();
-    model = GenerativeModel(model: 'put-exact-model-name-here', apiKey: apiKey);
+    model = GenerativeModel(model: 'gemini-2.5-flash', apiKey: apiKey);
     speech = stt.SpeechToText();
     flutterTts = FlutterTts();
 
