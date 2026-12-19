@@ -21,7 +21,7 @@ jobs:
 
       - name: Copy JARVIS files
         run: |
-          cp JarvisAppFlutter/lib/main.dart jarvis_build/lib/main.dart
+          cp JarvisAppFlutter/jarvis.dart jarvis_build/lib/main.dart
           cp JarvisAppFlutter/pubspec.yaml jarvis_build/pubspec.yaml
 
       - name: Build APK
