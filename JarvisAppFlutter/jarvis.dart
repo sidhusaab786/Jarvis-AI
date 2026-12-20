@@ -4,9 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter_tts/flutter_tts.dart';
-import 'package:url_launcher/url_launcher.dart';
-import 'package:android_intent_plus/android_intent.dart';
 import 'package:intl/intl.dart';
+import 'package:android_intent_plus/android_intent.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -46,75 +46,77 @@ class _JarvisScreenState extends State<JarvisScreen> {
   late GenerativeModel model;
 
   final stt.SpeechToText speech = stt.SpeechToText();
-  final FlutterTts flutterTts = FlutterTts();
+  final FlutterTts tts = FlutterTts();
 
   bool speechAvailable = false;
   bool isListening = false;
   bool isSpeaking = false;
   bool isProcessing = false;
   bool conversationMode = false;
+  bool wakeMode = true;
 
-  String statusText = 'Starting JARVIS...';
+  String statusText = 'STARTING JARVIS...';
   String recognizedText = '';
   String replyText = '';
   String errorText = '';
 
-  Timer? wakeTimer;
+  String speechLocale = 'en-IN';
+
+  Timer? restartTimer;
 
   @override
   void initState() {
     super.initState();
 
     model = GenerativeModel(
-      model: 'gemini-3.8-flash',
+      
+      model: 'gemini-3.5-flash-lite',
+
       apiKey: apiKey,
     );
 
-    _setupTts();
+    _initializeTts();
     _initializeSpeech();
   }
 
-  Future<void> _setupTts() async {
+  Future<void> _initializeTts() async {
     try {
-      await flutterTts.setLanguage('en-US');
-      await flutterTts.setSpeechRate(0.48);
-      await flutterTts.setPitch(0.95);
+      await tts.setLanguage('en-IN');
+      await tts.setSpeechRate(0.45);
+      await tts.setPitch(1.0);
 
-      flutterTts.setStartHandler(() {
+      tts.setStartHandler(() {
         if (!mounted) return;
+
         setState(() {
           isSpeaking = true;
           statusText = 'JARVIS SPEAKING';
         });
       });
 
-      flutterTts.setCompletionHandler(() {
+      tts.setCompletionHandler(() {
         if (!mounted) return;
 
         setState(() {
           isSpeaking = false;
         });
 
-        if (conversationMode) {
-          Future.delayed(
-            const Duration(milliseconds: 500),
-            _continueConversation,
-          );
-        } else {
-          _startWakeWordDetection();
-        }
+        _scheduleListening();
       });
 
-      flutterTts.setErrorHandler((message) {
+      tts.setErrorHandler((message) {
         if (!mounted) return;
+
         setState(() {
           isSpeaking = false;
-          errorText = 'Voice error: $message';
+          errorText = 'Voice output error: $message';
           statusText = 'VOICE ERROR';
         });
+
+        _scheduleListening();
       });
     } catch (e) {
-      _showError('TTS setup failed: $e');
+      _showError('TTS error: $e');
     }
   }
 
@@ -125,18 +127,22 @@ class _JarvisScreenState extends State<JarvisScreen> {
           if (!mounted) return;
 
           setState(() {
-            statusText = 'Speech: $status';
             isListening = status == 'listening';
           });
+
+          if (status == 'done' || status == 'notListening') {
+            _scheduleListening();
+          }
         },
         onError: (error) {
           if (!mounted) return;
 
           setState(() {
-            errorText = error.errorMsg;
             isListening = false;
-            statusText = 'MICROPHONE ERROR';
+            errorText = error.errorMsg;
           });
+
+          _scheduleListening();
         },
       );
 
@@ -144,39 +150,66 @@ class _JarvisScreenState extends State<JarvisScreen> {
 
       if (speechAvailable) {
         setState(() {
-          statusText = 'SAY HEY JARVIS';
+          statusText = 'WAKE WORD READY';
           errorText = '';
         });
+
         _startWakeWordDetection();
       } else {
         _showError(
-          'Speech recognition is not available. Check microphone permission.',
+          'Speech recognition unavailable. Check microphone permission.',
         );
       }
     } catch (e) {
-      _showError('Speech initialization failed: $e');
+      _showError('Microphone initialization failed: $e');
     }
+  }
+
+  void _scheduleListening() {
+    restartTimer?.cancel();
+
+    restartTimer = Timer(
+      const Duration(milliseconds: 900),
+      () {
+        if (!mounted ||
+            !speechAvailable ||
+            isSpeaking ||
+            isProcessing ||
+            isListening) {
+          return;
+        }
+
+        if (conversationMode) {
+          _startCommandListening();
+        } else if (wakeMode) {
+          _startWakeWordDetection();
+        }
+      },
+    );
   }
 
   Future<void> _startWakeWordDetection() async {
     if (!mounted ||
         !speechAvailable ||
+        isListening ||
         isSpeaking ||
         isProcessing ||
         conversationMode ||
-        isListening) {
+        !wakeMode) {
       return;
     }
 
     try {
       await speech.listen(
+        localeId: 'en-IN',
         listenFor: const Duration(seconds: 30),
         pauseFor: const Duration(seconds: 3),
         partialResults: true,
+        cancelOnError: false,
         onResult: (result) {
-          final words = result.recognizedWords.toLowerCase();
-
           if (!mounted) return;
+
+          final words = result.recognizedWords.toLowerCase();
 
           setState(() {
             recognizedText = result.recognizedWords;
@@ -184,8 +217,9 @@ class _JarvisScreenState extends State<JarvisScreen> {
 
           if (words.contains('hey jarvis') ||
               words.contains('jarvis')) {
+            restartTimer?.cancel();
             speech.stop();
-            _startConversationMode();
+            _activateJarvis();
           }
         },
       );
@@ -193,21 +227,23 @@ class _JarvisScreenState extends State<JarvisScreen> {
       if (mounted) {
         setState(() {
           statusText = 'ALWAYS LISTENING';
+          errorText = '';
         });
       }
     } catch (e) {
       _showError('Wake word error: $e');
+      _scheduleListening();
     }
   }
 
-  Future<void> _startConversationMode() async {
+  Future<void> _activateJarvis() async {
     if (!mounted) return;
 
     conversationMode = true;
+
     await speech.stop();
 
     setState(() {
-      isListening = false;
       statusText = 'JARVIS ACTIVATED';
       errorText = '';
     });
@@ -215,21 +251,23 @@ class _JarvisScreenState extends State<JarvisScreen> {
     await speak('Hello. I am listening. How can I help you?');
   }
 
-  Future<void> _continueConversation() async {
+  Future<void> _startCommandListening() async {
     if (!mounted ||
-        !conversationMode ||
+        !speechAvailable ||
+        isListening ||
         isSpeaking ||
-        isProcessing) {
+        isProcessing ||
+        !conversationMode) {
       return;
     }
 
     try {
-      await speech.stop();
-
       await speech.listen(
-        listenFor: const Duration(seconds: 30),
-        pauseFor: const Duration(seconds: 3),
+        localeId: speechLocale,
+        listenFor: const Duration(seconds: 35),
+        pauseFor: const Duration(seconds: 4),
         partialResults: true,
+        cancelOnError: false,
         onResult: (result) {
           if (!mounted) return;
 
@@ -239,6 +277,7 @@ class _JarvisScreenState extends State<JarvisScreen> {
 
           if (result.finalResult &&
               result.recognizedWords.trim().isNotEmpty) {
+            restartTimer?.cancel();
             speech.stop();
             processQuery(result.recognizedWords.trim());
           }
@@ -252,49 +291,26 @@ class _JarvisScreenState extends State<JarvisScreen> {
       }
     } catch (e) {
       _showError('Listening error: $e');
+      _scheduleListening();
     }
   }
 
   Future<void> startListening() async {
+    restartTimer?.cancel();
+
     if (!speechAvailable) {
       await _initializeSpeech();
       return;
     }
 
     conversationMode = true;
+    wakeMode = true;
+
     await speech.stop();
-
-    try {
-      await speech.listen(
-        listenFor: const Duration(seconds: 30),
-        pauseFor: const Duration(seconds: 3),
-        partialResults: true,
-        onResult: (result) {
-          if (!mounted) return;
-
-          setState(() {
-            recognizedText = result.recognizedWords;
-          });
-
-          if (result.finalResult &&
-              result.recognizedWords.trim().isNotEmpty) {
-            speech.stop();
-            processQuery(result.recognizedWords.trim());
-          }
-        },
-      );
-
-      if (mounted) {
-        setState(() {
-          statusText = 'LISTENING TO YOU';
-          errorText = '';
-        });
-      }
-    } catch (e) {
-      _showError('Could not start microphone: $e');
-    }
+    await _startCommandListening();
   }
 
+  
   Future<void> processQuery(String query) async {
     if (!mounted || isProcessing) return;
 
@@ -305,29 +321,35 @@ class _JarvisScreenState extends State<JarvisScreen> {
       errorText = '';
     });
 
-    try {
-      final lower = query.toLowerCase().trim();
+    final lower = query.toLowerCase().trim();
 
-      if (lower.contains('what time') ||
-          lower == 'time' ||
-          lower.contains('current time')) {
-        final time = DateFormat('hh:mm a').format(DateTime.now());
-        await speak('The current time is $time.');
-      } else if (lower.contains('what date') ||
-          lower.contains('today date') ||
-          lower.contains('today\'s date')) {
-        final date = DateFormat('EEEE, d MMMM yyyy')
-            .format(DateTime.now());
+    try {
+      if (_isDateQuery(lower)) {
+        final date = DateFormat(
+          'EEEE, d MMMM yyyy',
+          'en',
+        ).format(DateTime.now());
+
         await speak('Today is $date.');
+      } else if (_isTimeQuery(lower)) {
+        final time = DateFormat(
+          'hh:mm a',
+        ).format(DateTime.now());
+
+        await speak('The current time is $time.');
+      } else if (lower.contains('stop listening') ||
+          lower.contains('goodbye jarvis')) {
+        conversationMode = false;
+        await speak('Okay. I will stop listening.');
       } else if (lower.startsWith('open ')) {
         final appName = query.substring(5).trim();
         await openApp(appName);
-      } else if (lower.contains('stop listening')) {
-        conversationMode = false;
-        await speak('Okay. I will stop listening.');
-      } else if (lower.contains('stop conversation')) {
-        conversationMode = false;
-        await speak('Conversation mode stopped.');
+      } else if (lower.contains('switch to hindi')) {
+        speechLocale = 'hi-IN';
+        await speak('Hindi voice recognition selected.');
+      } else if (lower.contains('switch to english')) {
+        speechLocale = 'en-IN';
+        await speak('English voice recognition selected.');
       } else {
         await askGemini(query);
       }
@@ -338,46 +360,86 @@ class _JarvisScreenState extends State<JarvisScreen> {
       if (mounted) {
         setState(() {
           isProcessing = false;
-          if (!isSpeaking && !isListening) {
-            statusText = conversationMode
-                ? 'READY TO LISTEN'
-                : 'SAY HEY JARVIS';
-          }
         });
+        _scheduleListening();
       }
     }
   }
 
+  bool _isDateQuery(String text) {
+    final words = [
+      'date',
+      'today',
+      'what day',
+      'aaj ki date',
+      'aaj date',
+      'aaj ka din',
+      'aaj kya tarikh',
+      'aaj ki tarikh',
+      'tarikh kya',
+      'आज की तारीख',
+      'आज तारीख',
+      'आज कौन सा दिन',
+      'आज कौनसी तारीख',
+      'आज क्या तारीख',
+    ];
+
+    return words.any((word) => text.contains(word));
+  }
+
+  bool _isTimeQuery(String text) {
+    final words = [
+      'what time',
+      'current time',
+      'time now',
+      'tell me the time',
+      'samay kya',
+      'kitne baje',
+      'abhi time',
+      'अभी कितना बजा',
+      'कितने बजे',
+      'समय क्या',
+      'अभी टाइम',
+    ];
+
+    return words.any((word) => text.contains(word));
+  }
+
   Future<void> askGemini(String query) async {
     if (apiKey.isEmpty) {
-      await speak(
-        'Gemini API key is missing. Please check GitHub Actions secret.',
-      );
-      if (mounted) {
-        setState(() {
-          errorText = 'GEMINI_API_KEY is missing.';
-          statusText = 'API KEY ERROR';
-        });
-      }
+      _showError('Gemini API key is missing.');
+      await speak('My AI key is missing. Please check the setup.');
       return;
     }
 
     try {
-      final response = await model.generateContent([
-        Content.text(
-          'You are JARVIS, a helpful personal AI assistant. '
-          'Answer naturally and clearly. '
-          'The user may speak Hindi or English. '
-          'Reply in the same language as the user. '
-          'Keep spoken answers short unless more detail is requested. '
-          'User says: $query',
-        ),
+      final prompt = '''
+You are JARVIS, a personal voice assistant.
+Understand both Hindi and English.
+Reply in the same language the user uses.
+Keep spoken answers short and natural.
+Do not claim to perform actions you cannot perform.
+
+User: $query
+''';
+
+      var response = await model.generateContent([
+        Content.text(prompt),
       ]);
+
+      if ((response.text == null || response.text!.trim().isEmpty)) {
+        await Future.delayed(const Duration(seconds: 2));
+
+        response = await model.generateContent([
+          Content.text(prompt),
+        ]);
+      }
 
       final answer = response.text?.trim();
 
       if (answer == null || answer.isEmpty) {
-        await speak('I could not get an answer. Please try again.');
+        _showError('Gemini returned an empty answer.');
+        await speak('I could not find an answer. Please try again.');
         return;
       }
 
@@ -390,10 +452,16 @@ class _JarvisScreenState extends State<JarvisScreen> {
 
       await speak(answer);
     } catch (e) {
-      _showError('Gemini error: $e');
-      await speak(
-        'Sorry, I could not connect to my AI brain. Please check your internet connection.',
-      );
+      final error = e.toString();
+
+      if (error.contains('503') ||
+          error.contains('UNAVAILABLE')) {
+        _showError('Gemini server is busy. Please try again shortly.');
+        await speak('My AI server is busy. Please try again in a moment.');
+      } else {
+        _showError('Gemini error: $error');
+        await speak('I cannot connect to my AI brain right now.');
+      }
     }
   }
 
@@ -403,6 +471,12 @@ class _JarvisScreenState extends State<JarvisScreen> {
     try {
       await speech.stop();
 
+      final hindi = RegExp(
+        r'[\u0900-\u097F]',
+      ).hasMatch(text);
+
+      await tts.setLanguage(hindi ? 'hi-IN' : 'en-IN');
+
       setState(() {
         isListening = false;
         isSpeaking = true;
@@ -410,10 +484,11 @@ class _JarvisScreenState extends State<JarvisScreen> {
         statusText = 'JARVIS SPEAKING';
       });
 
-      await flutterTts.stop();
-      await flutterTts.speak(text);
+      await tts.stop();
+      await tts.speak(text);
     } catch (e) {
       _showError('Speaking error: $e');
+      _scheduleListening();
     }
   }
 
@@ -435,10 +510,10 @@ class _JarvisScreenState extends State<JarvisScreen> {
       'play store': 'com.android.vending',
     };
 
-    String? packageName = packages[name];
+    final packageName = packages[name];
 
     if (packageName == null) {
-      await speak('I do not know the app $appName yet.');
+      await speak('I do not know the app $appName.');
       return;
     }
 
@@ -452,37 +527,10 @@ class _JarvisScreenState extends State<JarvisScreen> {
       await intent.launch();
       await speak('Opening $appName.');
     } catch (e) {
-      final storeUrl = Uri.parse(
-        'https://play.google.com/store/apps/details?id=$packageName',
-      );
+      _showError('Could not open $appName: $e');
 
-      await speak('I could not open $appName. I will try its Play Store page.');
-
-      try {
-        await launchUrl(
-          storeUrl,
-          mode: LaunchMode.externalApplication,
-        );
-      } catch (_) {
-        _showError('Could not open $appName: $e');
-      }
+      await speak('I could not open $appName.');
     }
-  }
-
-  Future<void> _handleTimerCommand(int seconds) async {
-    if (seconds <= 0) {
-      await speak('Please tell me a valid timer duration.');
-      return;
-    }
-
-    wakeTimer?.cancel();
-
-    await speak('Timer started.');
-
-    wakeTimer = Timer(Duration(seconds: seconds), () async {
-      if (!mounted) return;
-      await speak('Your timer is finished.');
-    });
   }
 
   void _showError(String message) {
@@ -496,26 +544,45 @@ class _JarvisScreenState extends State<JarvisScreen> {
 
   void _stopConversation() {
     conversationMode = false;
-    wakeTimer?.cancel();
+    wakeMode = false;
+    restartTimer?.cancel();
+
     speech.stop();
+    tts.stop();
 
     if (mounted) {
       setState(() {
         isListening = false;
         isSpeaking = false;
-        statusText = 'SAY HEY JARVIS';
+        statusText = 'STOPPED';
       });
     }
   }
 
+  void _resumeWakeMode() {
+    conversationMode = false;
+    wakeMode = true;
+    restartTimer?.cancel();
+
+    if (mounted) {
+      setState(() {
+        statusText = 'WAKE WORD READY';
+        errorText = '';
+      });
+    }
+
+    _scheduleListening();
+  }
+
   @override
   void dispose() {
-    wakeTimer?.cancel();
+    restartTimer?.cancel();
     speech.stop();
-    flutterTts.stop();
+    tts.stop();
     super.dispose();
   }
 
+  
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -529,20 +596,17 @@ class _JarvisScreenState extends State<JarvisScreen> {
           SafeArea(
             child: Column(
               children: [
-                const SizedBox(height: 22),
-
+                const SizedBox(height: 25),
                 const Text(
                   'J.A.R.V.I.S.',
                   style: TextStyle(
                     color: Colors.cyanAccent,
-                    fontSize: 30,
+                    fontSize: 32,
                     fontWeight: FontWeight.bold,
                     letterSpacing: 7,
                   ),
                 ),
-
-                const SizedBox(height: 6),
-
+                const SizedBox(height: 5),
                 const Text(
                   'PERSONAL AI ASSISTANT',
                   style: TextStyle(
@@ -551,29 +615,21 @@ class _JarvisScreenState extends State<JarvisScreen> {
                     letterSpacing: 3,
                   ),
                 ),
-
                 const Spacer(),
-
                 CustomPaint(
-                  size: const Size(250, 250),
+                  size: const Size(260, 260),
                   painter: ReactorPainter(
                     active: isListening || isSpeaking || isProcessing,
                   ),
                   child: SizedBox(
-                    width: 250,
-                    height: 250,
+                    width: 260,
+                    height: 260,
                     child: Center(
                       child: GestureDetector(
-                        onTap: () {
-                          if (isListening || isSpeaking) {
-                            _stopConversation();
-                          } else {
-                            startListening();
-                          }
-                        },
+                        onTap: startListening,
                         child: Container(
-                          width: 115,
-                          height: 115,
+                          width: 120,
+                          height: 120,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             color: const Color(0xFF06334B),
@@ -584,7 +640,7 @@ class _JarvisScreenState extends State<JarvisScreen> {
                             boxShadow: [
                               BoxShadow(
                                 color: Colors.cyanAccent.withOpacity(0.4),
-                                blurRadius: 28,
+                                blurRadius: 30,
                                 spreadRadius: 5,
                               ),
                             ],
@@ -603,9 +659,7 @@ class _JarvisScreenState extends State<JarvisScreen> {
                     ),
                   ),
                 ),
-
-                const SizedBox(height: 28),
-
+                const SizedBox(height: 25),
                 Text(
                   statusText,
                   textAlign: TextAlign.center,
@@ -616,14 +670,12 @@ class _JarvisScreenState extends State<JarvisScreen> {
                     letterSpacing: 2,
                   ),
                 ),
-
-                const SizedBox(height: 12),
-
+                const SizedBox(height: 14),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  padding: const EdgeInsets.symmetric(horizontal: 22),
                   child: Text(
                     recognizedText.isEmpty
-                        ? 'Your voice will appear here'
+                        ? 'Say Hey Jarvis'
                         : 'YOU: $recognizedText',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
@@ -632,11 +684,9 @@ class _JarvisScreenState extends State<JarvisScreen> {
                     ),
                   ),
                 ),
-
                 const SizedBox(height: 12),
-
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  padding: const EdgeInsets.symmetric(horizontal: 22),
                   child: Text(
                     replyText.isEmpty
                         ? 'JARVIS is ready'
@@ -650,11 +700,10 @@ class _JarvisScreenState extends State<JarvisScreen> {
                     ),
                   ),
                 ),
-
                 if (errorText.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    padding: const EdgeInsets.symmetric(horizontal: 22),
                     child: Text(
                       errorText,
                       textAlign: TextAlign.center,
@@ -665,9 +714,7 @@ class _JarvisScreenState extends State<JarvisScreen> {
                     ),
                   ),
                 ],
-
                 const Spacer(),
-
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 24),
                   child: Row(
@@ -708,8 +755,7 @@ class _JarvisScreenState extends State<JarvisScreen> {
                     ],
                   ),
                 ),
-
-                const SizedBox(height: 28),
+                const SizedBox(height: 25),
               ],
             ),
           ),
@@ -718,7 +764,6 @@ class _JarvisScreenState extends State<JarvisScreen> {
     );
   }
 }
-
 
 class CircuitPatternPainter extends CustomPainter {
   const CircuitPatternPainter();
@@ -758,9 +803,7 @@ class ReactorPainter extends CustomPainter {
     final center = Offset(size.width / 2, size.height / 2);
     final radius = size.width / 2 - 12;
 
-    final color = active
-        ? Colors.cyanAccent
-        : Colors.blueAccent;
+    final color = active ? Colors.cyanAccent : Colors.blueAccent;
 
     final glow = Paint()
       ..color = color.withOpacity(0.12)
@@ -787,6 +830,7 @@ class ReactorPainter extends CustomPainter {
 
     for (int i = 0; i < 12; i++) {
       final start = i * 30.0;
+
       canvas.drawArc(
         Rect.fromCircle(
           center: center,
@@ -814,4 +858,3 @@ class ReactorPainter extends CustomPainter {
 }
 
 
-  
