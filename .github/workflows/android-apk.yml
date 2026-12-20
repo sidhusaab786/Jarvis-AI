@@ -29,11 +29,12 @@ jobs:
           cp JarvisAppFlutter/Pubspec.yaml jarvis_build/pubspec.yaml
 
       - name: Configure Android permissions and service
+        working-directory: jarvis_build
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
-          path = Path("jarvis_build/android/app/src/main/AndroidManifest.xml")
+          path = Path("android/app/src/main/AndroidManifest.xml")
           content = path.read_text()
 
           permissions = [
@@ -49,11 +50,7 @@ jobs:
           for permission in permissions:
               line = f'    <uses-permission android:name="{permission}" />'
               if permission not in content:
-                  content = content.replace(
-                      "<application",
-                      line + "\n    <application",
-                      1
-                  )
+                  content = content.replace("<application", line + "\n    <application", 1)
 
           queries = """    <queries>
               <intent>
@@ -66,11 +63,7 @@ jobs:
           """
 
           if "<queries>" not in content:
-              content = content.replace(
-                  "<application",
-                  queries + "\n    <application",
-                  1
-              )
+              content = content.replace("<application", queries + "\n    <application", 1)
 
           service = """        <service
                   android:name="id.flutter.flutter_background_service.BackgroundService"
@@ -79,12 +72,43 @@ jobs:
           """
 
           if "id.flutter.flutter_background_service.BackgroundService" not in content:
-              content = content.replace(
-                  "</application>",
-                  service + "\n    </application>"
-              )
+              content = content.replace("</application>", service + "\n    </application>")
 
           path.write_text(content)
+
+          gradle_kts = Path("android/app/build.gradle.kts")
+          gradle_groovy = Path("android/app/build.gradle")
+
+          if gradle_kts.exists():
+              gradle = gradle_kts
+              content = gradle.read_text()
+              content = content.replace(
+                  "compileOptions {",
+                  "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                  1
+              )
+              content = content.replace(
+                  "dependencies {",
+                  'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")',
+                  1
+              )
+          elif gradle_groovy.exists():
+              gradle = gradle_groovy
+              content = gradle.read_text()
+              content = content.replace(
+                  "compileOptions {",
+                  "compileOptions {\n        coreLibraryDesugaringEnabled true",
+                  1
+              )
+              content = content.replace(
+                  "dependencies {",
+                  "dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'",
+                  1
+              )
+          else:
+              raise Exception("Android app Gradle file not found")
+
+          gradle.write_text(content)
           PY
 
       - name: Get Flutter dependencies
