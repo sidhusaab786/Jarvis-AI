@@ -6,7 +6,6 @@ import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:intl/intl.dart';
 import 'package:android_intent_plus/android_intent.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -59,19 +58,17 @@ class _JarvisScreenState extends State<JarvisScreen> {
   String recognizedText = '';
   String replyText = '';
   String errorText = '';
-
   String speechLocale = 'en-IN';
 
   Timer? restartTimer;
+  Timer? commandResultTimer;
 
   @override
   void initState() {
     super.initState();
 
     model = GenerativeModel(
-      
       model: 'gemini-3.5-flash-lite',
-
       apiKey: apiKey,
     );
 
@@ -142,7 +139,9 @@ class _JarvisScreenState extends State<JarvisScreen> {
             errorText = error.errorMsg;
           });
 
-          _scheduleListening();
+          if (commandResultTimer?.isActive != true) {
+            _scheduleListening();
+          }
         },
       );
 
@@ -175,7 +174,8 @@ class _JarvisScreenState extends State<JarvisScreen> {
             !speechAvailable ||
             isSpeaking ||
             isProcessing ||
-            isListening) {
+            isListening ||
+            commandResultTimer?.isActive == true) {
           return;
         }
 
@@ -237,9 +237,10 @@ class _JarvisScreenState extends State<JarvisScreen> {
   }
 
   Future<void> _activateJarvis() async {
-    if (!mounted) return;
+    if (!mounted || conversationMode) return;
 
     conversationMode = true;
+    commandResultTimer?.cancel();
 
     await speech.stop();
 
@@ -271,15 +272,41 @@ class _JarvisScreenState extends State<JarvisScreen> {
         onResult: (result) {
           if (!mounted) return;
 
+          final words = result.recognizedWords.trim();
+
+          if (words.isEmpty) return;
+
           setState(() {
-            recognizedText = result.recognizedWords;
+            recognizedText = words;
           });
 
-          if (result.finalResult &&
-              result.recognizedWords.trim().isNotEmpty) {
+          commandResultTimer?.cancel();
+
+          if (result.finalResult) {
             restartTimer?.cancel();
+            commandResultTimer = null;
             speech.stop();
-            processQuery(result.recognizedWords.trim());
+            processQuery(words);
+          } else {
+            commandResultTimer = Timer(
+              const Duration(milliseconds: 1600),
+              () async {
+                if (!mounted ||
+                    !conversationMode ||
+                    isProcessing) {
+                  return;
+                }
+
+                commandResultTimer = null;
+                restartTimer?.cancel();
+
+                await speech.stop();
+
+                if (mounted && conversationMode) {
+                  processQuery(words);
+                }
+              },
+            );
           }
         },
       );
@@ -297,6 +324,7 @@ class _JarvisScreenState extends State<JarvisScreen> {
 
   Future<void> startListening() async {
     restartTimer?.cancel();
+    commandResultTimer?.cancel();
 
     if (!speechAvailable) {
       await _initializeSpeech();
@@ -307,12 +335,33 @@ class _JarvisScreenState extends State<JarvisScreen> {
     wakeMode = true;
 
     await speech.stop();
+
+    if (mounted) {
+      setState(() {
+        errorText = '';
+        statusText = 'LISTENING TO YOU';
+      });
+    }
+
     await _startCommandListening();
   }
 
-  
+  bool _looksLikeHindi(String text) {
+    return RegExp(r'[\u0900-\u097F]').hasMatch(text) ||
+        text.contains('aaj') ||
+        text.contains('kya') ||
+        text.contains('hai') ||
+        text.contains('batao') ||
+        text.contains('kitne') ||
+        text.contains('samay') ||
+        text.contains('tarikh');
+  }
+
   Future<void> processQuery(String query) async {
     if (!mounted || isProcessing) return;
+
+    commandResultTimer?.cancel();
+    restartTimer?.cancel();
 
     setState(() {
       isProcessing = true;
@@ -322,6 +371,7 @@ class _JarvisScreenState extends State<JarvisScreen> {
     });
 
     final lower = query.toLowerCase().trim();
+    final hindi = _looksLikeHindi(lower);
 
     try {
       if (_isDateQuery(lower)) {
@@ -330,15 +380,24 @@ class _JarvisScreenState extends State<JarvisScreen> {
           'en',
         ).format(DateTime.now());
 
-        await speak('Today is $date.');
+        await speak(
+          hindi ? 'Aaj ki tareekh $date hai.' : 'Today is $date.',
+          forceHindi: hindi,
+        );
       } else if (_isTimeQuery(lower)) {
         final time = DateFormat(
           'hh:mm a',
         ).format(DateTime.now());
 
-        await speak('The current time is $time.');
+        await speak(
+          hindi
+              ? 'Abhi samay $time hai.'
+              : 'The current time is $time.',
+          forceHindi: hindi,
+        );
       } else if (lower.contains('stop listening') ||
-          lower.contains('goodbye jarvis')) {
+          lower.contains('goodbye jarvis') ||
+          lower.contains('jarvis stop')) {
         conversationMode = false;
         await speak('Okay. I will stop listening.');
       } else if (lower.startsWith('open ')) {
@@ -361,6 +420,7 @@ class _JarvisScreenState extends State<JarvisScreen> {
         setState(() {
           isProcessing = false;
         });
+
         _scheduleListening();
       }
     }
@@ -413,27 +473,22 @@ class _JarvisScreenState extends State<JarvisScreen> {
     }
 
     try {
+      final hindi = _looksLikeHindi(query.toLowerCase());
+
       final prompt = '''
 You are JARVIS, a personal voice assistant.
 Understand both Hindi and English.
 Reply in the same language the user uses.
+If the user speaks Hindi in English letters, reply in Hindi.
 Keep spoken answers short and natural.
 Do not claim to perform actions you cannot perform.
 
 User: $query
 ''';
 
-      var response = await model.generateContent([
+      final response = await model.generateContent([
         Content.text(prompt),
       ]);
-
-      if ((response.text == null || response.text!.trim().isEmpty)) {
-        await Future.delayed(const Duration(seconds: 2));
-
-        response = await model.generateContent([
-          Content.text(prompt),
-        ]);
-      }
 
       final answer = response.text?.trim();
 
@@ -450,7 +505,7 @@ User: $query
         });
       }
 
-      await speak(answer);
+      await speak(answer, forceHindi: hindi);
     } catch (e) {
       final error = e.toString();
 
@@ -465,15 +520,17 @@ User: $query
     }
   }
 
-  Future<void> speak(String text) async {
+  Future<void> speak(
+    String text, {
+    bool forceHindi = false,
+  }) async {
     if (!mounted) return;
 
     try {
       await speech.stop();
 
-      final hindi = RegExp(
-        r'[\u0900-\u097F]',
-      ).hasMatch(text);
+      final hindi = forceHindi ||
+          RegExp(r'[\u0900-\u097F]').hasMatch(text);
 
       await tts.setLanguage(hindi ? 'hi-IN' : 'en-IN');
 
@@ -528,7 +585,6 @@ User: $query
       await speak('Opening $appName.');
     } catch (e) {
       _showError('Could not open $appName: $e');
-
       await speak('I could not open $appName.');
     }
   }
@@ -545,7 +601,9 @@ User: $query
   void _stopConversation() {
     conversationMode = false;
     wakeMode = false;
+
     restartTimer?.cancel();
+    commandResultTimer?.cancel();
 
     speech.stop();
     tts.stop();
@@ -554,35 +612,21 @@ User: $query
       setState(() {
         isListening = false;
         isSpeaking = false;
+        isProcessing = false;
         statusText = 'STOPPED';
       });
     }
   }
 
-  void _resumeWakeMode() {
-    conversationMode = false;
-    wakeMode = true;
-    restartTimer?.cancel();
-
-    if (mounted) {
-      setState(() {
-        statusText = 'WAKE WORD READY';
-        errorText = '';
-      });
-    }
-
-    _scheduleListening();
-  }
-
   @override
   void dispose() {
     restartTimer?.cancel();
+    commandResultTimer?.cancel();
     speech.stop();
     tts.stop();
     super.dispose();
   }
 
-  
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -856,5 +900,3 @@ class ReactorPainter extends CustomPainter {
     return oldDelegate.active != active;
   }
 }
-
-
