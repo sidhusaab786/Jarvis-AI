@@ -28,7 +28,7 @@ jobs:
           cp JarvisAppFlutter/jarvis.dart jarvis_build/lib/main.dart
           cp JarvisAppFlutter/Pubspec.yaml jarvis_build/pubspec.yaml
 
-      - name: Configure Android permissions
+      - name: Configure Android permissions and service
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -70,6 +70,18 @@ jobs:
                   "<application",
                   queries + "\n    <application",
                   1
+              )
+
+          service = """        <service
+                  android:name="id.flutter.flutter_background_service.BackgroundService"
+                  android:foregroundServiceType="microphone"
+                  android:exported="false" />
+          """
+
+          if "id.flutter.flutter_background_service.BackgroundService" not in content:
+              content = content.replace(
+                  "</application>",
+                  service + "\n    </application>"
               )
 
           path.write_text(content)
