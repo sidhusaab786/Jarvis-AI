@@ -28,7 +28,7 @@ jobs:
           cp JarvisAppFlutter/jarvis.dart jarvis_build/lib/main.dart
           cp JarvisAppFlutter/Pubspec.yaml jarvis_build/pubspec.yaml
 
-      - name: Add Android permissions
+      - name: Configure Android microphone and speech
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -51,18 +51,36 @@ jobs:
                       1
                   )
 
+          queries = """    <queries>
+              <intent>
+                  <action android:name="android.speech.RecognitionService" />
+              </intent>
+              <intent>
+                  <action android:name="android.intent.action.TTS_SERVICE" />
+              </intent>
+          </queries>
+          """
+
+          if "<queries>" not in content:
+              content = content.replace(
+                  "<application",
+                  queries + "\n    <application",
+                  1
+              )
+
           path.write_text(content)
           PY
 
-      - name: Build APK
+      - name: Get Flutter dependencies
         working-directory: jarvis_build
-        run: |
-          flutter pub get
-          flutter build apk --release
+        run: flutter pub get
+
+      - name: Build JARVIS APK
+        working-directory: jarvis_build
+        run: flutter build apk --release
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: JARVIS-APK
           path: jarvis_build/build/app/outputs/flutter-apk/app-release.apk
-
