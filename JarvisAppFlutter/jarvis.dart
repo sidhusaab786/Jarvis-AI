@@ -38,7 +38,9 @@ class JarvisScreen extends StatefulWidget {
   State<JarvisScreen> createState() => _JarvisScreenState();
 }
 
-class _JarvisScreenState extends State<JarvisScreen> {
+class _JarvisScreenState extends State<JarvisScreen>
+    with SingleTickerProviderStateMixin {
+
   final String apiKey =
       const String.fromEnvironment('GEMINI_API_KEY');
 
@@ -46,6 +48,8 @@ class _JarvisScreenState extends State<JarvisScreen> {
 
   final stt.SpeechToText speech = stt.SpeechToText();
   final FlutterTts tts = FlutterTts();
+
+  late AnimationController orbController;
 
   bool speechAvailable = false;
   bool isListening = false;
@@ -72,6 +76,11 @@ class _JarvisScreenState extends State<JarvisScreen> {
       apiKey: apiKey,
     );
 
+    orbController = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 3),
+    )..repeat(reverse: true);
+
     _initializeTts();
     _initializeSpeech();
   }
@@ -79,10 +88,11 @@ class _JarvisScreenState extends State<JarvisScreen> {
   Future<void> _initializeTts() async {
     try {
       await tts.setLanguage('en-IN');
-       await tts.setSpeechRate(0.50);
-        await tts.setVolume(1.0);
-         await tts.setPitch(1.0);
-          await tts.awaitSpeakCompletion(true);
+      await tts.setSpeechRate(0.50);
+      await tts.setVolume(1.0);
+      await tts.setPitch(1.0);
+      await tts.awaitSpeakCompletion(true);
+
       tts.setStartHandler(() {
         if (!mounted) return;
 
@@ -241,6 +251,7 @@ class _JarvisScreenState extends State<JarvisScreen> {
     if (!mounted || conversationMode) return;
 
     conversationMode = true;
+    wakeMode = true;
     commandResultTimer?.cancel();
 
     await speech.stop();
@@ -375,14 +386,28 @@ class _JarvisScreenState extends State<JarvisScreen> {
     final hindi = _looksLikeHindi(lower);
 
     try {
-      if (_isDateQuery(lower)) {
+      if (_isOfflineCommand(lower)) {
+        conversationMode = false;
+        wakeMode = false;
+
+        await speech.stop();
+
+        await speak(
+          hindi
+              ? 'Theek hai. Main ab offline ho raha hoon.'
+              : 'Okay. I am going offline now.',
+          forceHindi: hindi,
+        );
+      } else if (_isDateQuery(lower)) {
         final date = DateFormat(
           'EEEE, d MMMM yyyy',
           'en',
         ).format(DateTime.now());
 
         await speak(
-          hindi ? 'Aaj ki tareekh $date hai.' : 'Today is $date.',
+          hindi
+              ? 'Aaj ki tareekh $date hai.'
+              : 'Today is $date.',
           forceHindi: hindi,
         );
       } else if (_isTimeQuery(lower)) {
@@ -396,11 +421,6 @@ class _JarvisScreenState extends State<JarvisScreen> {
               : 'The current time is $time.',
           forceHindi: hindi,
         );
-      } else if (lower.contains('stop listening') ||
-          lower.contains('goodbye jarvis') ||
-          lower.contains('jarvis stop')) {
-        conversationMode = false;
-        await speak('Okay. I will stop listening.');
       } else if (lower.startsWith('open ')) {
         final appName = query.substring(5).trim();
         await openApp(appName);
@@ -425,6 +445,22 @@ class _JarvisScreenState extends State<JarvisScreen> {
         _scheduleListening();
       }
     }
+  }
+
+  bool _isOfflineCommand(String text) {
+    final commands = [
+      'go offline',
+      'jarvis go offline',
+      'stop listening',
+      'goodbye jarvis',
+      'jarvis stop',
+      'sleep jarvis',
+      'jarvis sleep',
+      'बंद हो जाओ',
+      'सुनना बंद करो',
+    ];
+
+    return commands.any((command) => text.contains(command));
   }
 
   bool _isDateQuery(String text) {
@@ -599,30 +635,11 @@ User: $query
     });
   }
 
-  void _stopConversation() {
-    conversationMode = false;
-    wakeMode = false;
-
-    restartTimer?.cancel();
-    commandResultTimer?.cancel();
-
-    speech.stop();
-    tts.stop();
-
-    if (mounted) {
-      setState(() {
-        isListening = false;
-        isSpeaking = false;
-        isProcessing = false;
-        statusText = 'STOPPED';
-      });
-    }
-  }
-
   @override
   void dispose() {
     restartTimer?.cancel();
     commandResultTimer?.cancel();
+    orbController.dispose();
     speech.stop();
     tts.stop();
     super.dispose();
@@ -630,6 +647,8 @@ User: $query
 
   @override
   Widget build(BuildContext context) {
+    final active = isListening || isSpeaking || isProcessing;
+
     return Scaffold(
       body: Stack(
         children: [
@@ -641,7 +660,8 @@ User: $query
           SafeArea(
             child: Column(
               children: [
-                const SizedBox(height: 25),
+                const SizedBox(height: 30),
+
                 const Text(
                   'J.A.R.V.I.S.',
                   style: TextStyle(
@@ -651,7 +671,9 @@ User: $query
                     letterSpacing: 7,
                   ),
                 ),
-                const SizedBox(height: 5),
+
+                const SizedBox(height: 6),
+
                 const Text(
                   'PERSONAL AI ASSISTANT',
                   style: TextStyle(
@@ -660,51 +682,31 @@ User: $query
                     letterSpacing: 3,
                   ),
                 ),
+
                 const Spacer(),
-                CustomPaint(
-                  size: const Size(260, 260),
-                  painter: ReactorPainter(
-                    active: isListening || isSpeaking || isProcessing,
-                  ),
-                  child: SizedBox(
-                    width: 260,
-                    height: 260,
-                    child: Center(
-                      child: GestureDetector(
-                        onTap: startListening,
-                        child: Container(
-                          width: 120,
-                          height: 120,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: const Color(0xFF06334B),
-                            border: Border.all(
-                              color: Colors.cyanAccent,
-                              width: 3,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.cyanAccent.withOpacity(0.4),
-                                blurRadius: 30,
-                                spreadRadius: 5,
-                              ),
-                            ],
-                          ),
-                          child: Icon(
-                            isListening
-                                ? Icons.mic
-                                : isSpeaking
-                                    ? Icons.volume_up
-                                    : Icons.power_settings_new,
-                            color: Colors.cyanAccent,
-                            size: 48,
-                          ),
+
+                GestureDetector(
+                  onTap: startListening,
+                  child: AnimatedBuilder(
+                    animation: orbController,
+                    builder: (context, child) {
+                      return CustomPaint(
+                        size: const Size(290, 290),
+                        painter: AnimatedOrbPainter(
+                          animation: orbController.value,
+                          active: active,
                         ),
-                      ),
-                    ),
+                        child: const SizedBox(
+                          width: 290,
+                          height: 290,
+                        ),
+                      );
+                    },
                   ),
                 ),
+
                 const SizedBox(height: 25),
+
                 Text(
                   statusText,
                   textAlign: TextAlign.center,
@@ -715,7 +717,9 @@ User: $query
                     letterSpacing: 2,
                   ),
                 ),
+
                 const SizedBox(height: 14),
+
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 22),
                   child: Text(
@@ -729,7 +733,9 @@ User: $query
                     ),
                   ),
                 ),
+
                 const SizedBox(height: 12),
+
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 22),
                   child: Text(
@@ -745,6 +751,7 @@ User: $query
                     ),
                   ),
                 ),
+
                 if (errorText.isNotEmpty) ...[
                   const SizedBox(height: 12),
                   Padding(
@@ -759,48 +766,20 @@ User: $query
                     ),
                   ),
                 ],
+
                 const Spacer(),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: startListening,
-                          icon: const Icon(Icons.mic),
-                          label: const Text('TALK'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.cyanAccent,
-                            side: const BorderSide(
-                              color: Colors.cyanAccent,
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 14,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: _stopConversation,
-                          icon: const Icon(Icons.stop),
-                          label: const Text('STOP'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: Colors.redAccent,
-                            side: const BorderSide(
-                              color: Colors.redAccent,
-                            ),
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 14,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+
+                const Text(
+                  'TAP THE ORB OR SAY HEY JARVIS',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: Colors.white38,
+                    fontSize: 10,
+                    letterSpacing: 2,
                   ),
                 ),
-                const SizedBox(height: 25),
+
+                const SizedBox(height: 30),
               ],
             ),
           ),
@@ -838,66 +817,154 @@ class CircuitPatternPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-class ReactorPainter extends CustomPainter {
+class AnimatedOrbPainter extends CustomPainter {
+  final double animation;
   final bool active;
 
-  ReactorPainter({required this.active});
+  AnimatedOrbPainter({
+    required this.animation,
+    required this.active,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final radius = size.width / 2 - 12;
 
-    final color = active ? Colors.cyanAccent : Colors.blueAccent;
+    final pulse = 1 + animation * 0.08;
+    final radius = 85.0 * pulse;
 
-    final glow = Paint()
-      ..color = color.withOpacity(0.12)
+    final color = active
+        ? Colors.cyanAccent
+        : Colors.blueAccent;
+
+    final glowPaint = Paint()
+      ..color = color.withOpacity(0.20)
       ..maskFilter = const MaskFilter.blur(
         BlurStyle.normal,
-        18,
+        35,
       );
 
-    canvas.drawCircle(center, radius, glow);
+    canvas.drawCircle(center, radius + 20, glowPaint);
 
-    final circlePaint = Paint()
-      ..color = color.withOpacity(0.25)
+    final outerPaint = Paint()
+      ..color = color.withOpacity(0.35)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5;
+
+    canvas.drawCircle(center, radius + 15, outerPaint);
+
+    final middlePaint = Paint()
+      ..color = color.withOpacity(0.65)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2;
 
-    canvas.drawCircle(center, radius, circlePaint);
-    canvas.drawCircle(center, radius - 12, circlePaint);
-
-    final segmentPaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 5
-      ..strokeCap = StrokeCap.round;
-
-    for (int i = 0; i < 12; i++) {
-      final start = i * 30.0;
-
-      canvas.drawArc(
-        Rect.fromCircle(
-          center: center,
-          radius: radius - 23,
-        ),
-        start * 3.1415926535 / 180,
-        15 * 3.1415926535 / 180,
-        false,
-        segmentPaint,
-      );
-    }
+    canvas.drawCircle(center, radius, middlePaint);
 
     final innerPaint = Paint()
-      ..color = color.withOpacity(0.4)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
+      ..shader = RadialGradient(
+        colors: [
+          Colors.cyanAccent.withOpacity(0.85),
+          const Color(0xFF087CA8),
+          const Color(0xFF03182E),
+        ],
+      ).createShader(
+        Rect.fromCircle(
+          center: center,
+          radius: radius - 10,
+        ),
+      );
 
-    canvas.drawCircle(center, radius - 38, innerPaint);
+    canvas.drawCircle(center, radius - 12, innerPaint);
+
+    final highlight = Paint()
+      ..color = Colors.white.withOpacity(0.35)
+      ..maskFilter = const MaskFilter.blur(
+        BlurStyle.normal,
+        12,
+      );
+
+    canvas.drawCircle(
+      Offset(center.dx - 22, center.dy - 25),
+      17,
+      highlight,
+    );
+
+    final ringPaint = Paint()
+      ..color = Colors.cyanAccent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round;
+
+    canvas.drawArc(
+      Rect.fromCircle(
+        center: center,
+        radius: radius + 28,
+      ),
+      animation * 6.28,
+      1.4,
+      false,
+      ringPaint,
+    );
+
+    canvas.drawArc(
+      Rect.fromCircle(
+        center: center,
+        radius: radius + 28,
+      ),
+      animation * 6.28 + 3.14,
+      0.8,
+      false,
+      ringPaint,
+    );
+
+    final dotPaint = Paint()
+      ..color = Colors.white;
+
+    for (int i = 0; i < 8; i++) {
+      final angle = i * 0.785398 + animation * 6.28;
+      final dx = center.dx + (radius + 35) * 
+          (i == 0 ? 1 : 1) * 
+          _cos(angle);
+      final dy = center.dy + (radius + 35) * _sin(angle);
+
+      canvas.drawCircle(
+        Offset(dx, dy),
+        2.5,
+        dotPaint,
+      );
+    }
+  }
+
+  double _cos(double value) {
+    return _trig(value, true);
+  }
+
+  double _sin(double value) {
+    return _trig(value, false);
+  }
+
+  double _trig(double value, bool cosine) {
+    return cosine
+        ? _cosValue(value)
+        : _sinValue(value);
+  }
+
+  double _cosValue(double value) {
+    return _sinValue(value + 1.57079632679);
+  }
+
+  double _sinValue(double value) {
+    // Approximation of sine for the decorative orb.
+    double x = value % 6.28318530718;
+    if (x > 3.14159265359) x -= 6.28318530718;
+    if (x < -3.14159265359) x += 6.28318530718;
+    return x * (1 - x * x / 6) /
+        (1 + x * x / 20);
   }
 
   @override
-  bool shouldRepaint(covariant ReactorPainter oldDelegate) {
-    return oldDelegate.active != active;
+  bool shouldRepaint(covariant AnimatedOrbPainter oldDelegate) {
+    return oldDelegate.animation != animation ||
+        oldDelegate.active != active;
   }
 }
