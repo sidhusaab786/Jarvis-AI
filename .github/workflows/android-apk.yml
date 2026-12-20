@@ -28,7 +28,7 @@ jobs:
           cp JarvisAppFlutter/jarvis.dart jarvis_build/lib/main.dart
           cp JarvisAppFlutter/Pubspec.yaml jarvis_build/pubspec.yaml
 
-      - name: Configure Android microphone and speech
+      - name: Configure Android permissions
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -39,7 +39,11 @@ jobs:
           permissions = [
               "android.permission.INTERNET",
               "android.permission.RECORD_AUDIO",
-              "android.permission.MODIFY_AUDIO_SETTINGS"
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.WAKE_LOCK"
           ]
 
           for permission in permissions:
