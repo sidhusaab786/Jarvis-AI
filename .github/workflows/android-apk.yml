@@ -57,10 +57,11 @@ jobs:
           ]
 
           for permission in permissions:
-              line = f'    <uses-permission android:name="{permission}" />'
               if permission not in content:
                   content = content.replace(
-                      "<application", line + "\n    <application", 1
+                      "<application",
+                      f'    <uses-permission android:name="{permission}" />\n    <application',
+                      1
                   )
 
           queries = """    <queries>
@@ -78,14 +79,14 @@ jobs:
                   "<application", queries + "\n    <application", 1
               )
 
-          service = """        <service
-                  android:name="id.flutter.flutter_background_service.BackgroundService"
-                  android:foregroundServiceType="microphone"
-                  android:exported="true"
-                  tools:replace="android:foregroundServiceType" />
-          """
+          service_name = "id.flutter.flutter_background_service.BackgroundService"
 
-          if "id.flutter.flutter_background_service.BackgroundService" not in content:
+          if service_name not in content:
+              service = f"""        <service
+                  android:name="{service_name}"
+                  android:foregroundServiceType="microphone"
+                  android:exported="true" />
+          """
               content = content.replace(
                   "</application>", service + "\n    </application>"
               )
@@ -93,25 +94,40 @@ jobs:
           manifest.write_text(content)
 
           gradle = Path("android/app/build.gradle.kts")
+
+          if not gradle.exists():
+              raise Exception("build.gradle.kts not found")
+
           content = gradle.read_text()
 
-          if "isCoreLibraryDesugaringEnabled = true" not in content:
-              content = content.replace(
-                  "compileOptions {",
-                  "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
-                  1
+          if "isCoreLibraryDesugaringEnabled" not in content:
+              content, count = re.subn(
+                  r'compileOptions\s*\{',
+                  'compileOptions {\n        isCoreLibraryDesugaringEnabled = true',
+                  content,
+                  count=1
               )
+              if count == 0:
+                  raise Exception("compileOptions block not found")
 
           dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
 
           if dependency not in content:
-              content = content.replace(
-                  "dependencies {",
-                  "dependencies {\n    " + dependency,
-                  1
-              )
+              match = re.search(r'(?m)^dependencies\s*\{', content)
+
+              if match:
+                  position = match.end()
+                  content = content[:position] + "\n    " + dependency + content[position:]
+              else:
+                  content += "\n\ndependencies {\n    " + dependency + "\n}\n"
+
+          if dependency not in content:
+              raise Exception("Desugaring dependency was not added")
 
           gradle.write_text(content)
+
+          print("Desugaring enabled successfully.")
+          print("Desugaring dependency verified.")
           PY
 
       - name: Get Flutter dependencies
